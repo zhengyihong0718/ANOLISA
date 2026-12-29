@@ -162,24 +162,34 @@ class PreLineBreakMarkdownTests(unittest.TestCase):
         self.assertIn("`Ctrl` `V`", saved)
         self.assertIn("Run `ls-l`.", saved)
 
-    def test_inline_command_preserves_spaces_in_quoted_arguments(self):
-        saved = self._saved('<p>Run <code>printf "a  b"</code> now.</p>')
-        self.assertIn('printf "a  b"', saved)
+    def test_inline_command_preserves_spaces_in_quoted_arguments(self) -> None:
+        for tag in ("code", "kbd", "samp"):
+            with self.subTest(tag=tag):
+                saved = self._saved(
+                    f'<p>Run   <{tag}>printf "a  b\tc"</{tag}> now.</p>'
+                )
+                self.assertIn('Run `printf "a  b\tc"` now.', saved.splitlines())
 
     def test_heading_keeps_command_spacing_while_normalizing_prose(self) -> None:
-        saved = self._saved(
-            '<h2><strong>Run</strong>  <code>printf "a  b"</code><br>now</h2>'
-            '<h4>Then\n<code>echo "a\tb"</code></h4>'
-        )
-        self.assertIn('## Run `printf "a  b"` now', saved.splitlines())
-        self.assertIn('#### Then `echo "a\tb"`', saved.splitlines())
+        for tag in ("code", "kbd", "samp"):
+            with self.subTest(tag=tag):
+                saved = self._saved(
+                    f'<h2><strong>Run</strong>  <{tag}>printf "a  b"</{tag}><br>now</h2>'
+                    f'<h4>Then\n<{tag}>echo "a\tb"</{tag}></h4>'
+                )
+                self.assertIn('## Run `printf "a  b"` now', saved.splitlines())
+                self.assertIn('#### Then `echo "a\tb"`', saved.splitlines())
 
     def test_heading_in_a_table_cell_stays_inline(self) -> None:
-        saved = self._saved(
-            "<table><tr><th>Command</th></tr>"
-            '<tr><td><h3>Run <code>printf "a  b"</code></h3></td></tr></table>'
-        )
-        self.assertIn('| Run `printf "a  b"` |', saved.splitlines())
+        for tag in ("code", "kbd", "samp"):
+            with self.subTest(tag=tag):
+                saved = self._saved(
+                    "<table><tr><th>Command</th></tr>"
+                    f'<tr><td><h3>Run <{tag}>printf "a  b"</{tag}></h3></td></tr>'
+                    f'<tr><td><{tag}>echo "a\tb"</{tag}></td></tr></table>'
+                )
+                self.assertIn('| Run `printf "a  b"` |', saved.splitlines())
+                self.assertIn('| `echo "a\tb"` |', saved.splitlines())
 
     def test_fenced_example_keeps_final_argument_space(self) -> None:
         # Losing the escaped space changes the final argument to printf.
