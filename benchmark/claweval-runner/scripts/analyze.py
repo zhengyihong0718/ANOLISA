@@ -43,11 +43,13 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from generate_trial_reports import _valid_classification, parse_classification
 from report_formatting import (
@@ -144,21 +146,80 @@ def load_config(config_path: str | None, cli_args: argparse.Namespace) -> dict:
 
 # ── Trial report generation ─────────────────────────────────────────────────
 
+_LLM_CLASSIFY_TIMEOUT = 60.0
+_URL_USERINFO_RE = re.compile(r"(https?://)[^\s/@]+@", re.IGNORECASE)
+
+
+def _validate_llm_timeout(timeout: object) -> float:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError("timeout must be a positive finite number")
+    value = float(timeout)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("timeout must be a positive finite number")
+    return value
+
+
+def _redact_url_userinfo(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    if "@" not in parts.netloc:
+        return url
+    host = parts.netloc.rsplit("@", 1)[1]
+    return urlunsplit((parts.scheme, f"***@{host}", parts.path, parts.query, parts.fragment))
+
+
+def _redact_llm_error(message: str, api_key: str, base_url: str) -> str:
+    sanitized = message
+    if isinstance(api_key, str) and api_key:
+        sanitized = sanitized.replace(api_key, "***")
+    if isinstance(base_url, str) and base_url:
+        redacted_base = _redact_url_userinfo(base_url)
+        if redacted_base != base_url:
+            sanitized = sanitized.replace(base_url, redacted_base)
+    return _URL_USERINFO_RE.sub(r"\1***@", sanitized)
+
+
+def _extract_completion_text(resp: object) -> str:
+    choices = getattr(resp, "choices", None)
+    if not choices:
+        return ""
+    message = getattr(choices[0], "message", None)
+    if message is None:
+        return ""
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+            elif isinstance(part, str):
+                parts.append(part)
+        return " ".join(p for p in parts if p).strip()
+    return ""
+
+
 def llm_classify_failure(task_info: dict, grading: dict, trace_end: dict,
-                         api_key: str, base_url: str, model_id: str) -> dict:
+                         api_key: str, base_url: str, model_id: str,
+                         *, timeout: float = _LLM_CLASSIFY_TIMEOUT) -> dict:
+    verified_timeout = _validate_llm_timeout(timeout)
     prompt = build_failure_prompt(task_info, grading, trace_end)
     try:
-        client = OpenAI(api_key=api_key, base_url=base_url)
+        client = OpenAI(api_key=api_key, base_url=base_url, timeout=verified_timeout)
         resp = client.chat.completions.create(
             model=model_id,
             messages=[{"role": "user", "content": prompt}],
             temperature=0,
             max_tokens=256,
         )
-        text = resp.choices[0].message.content.strip()
+        text = _extract_completion_text(resp)
         return parse_classification(text)
     except Exception as e:
-        return {"category": "other", "key_reason_zh": f"LLM error: {str(e)[:100]}"}
+        detail = _redact_llm_error(str(e), api_key, base_url)
+        return {"category": "other", "key_reason_zh": f"LLM error: {detail[:100]}"}
 
 
 def _report_metadata(task: dict) -> dict:
